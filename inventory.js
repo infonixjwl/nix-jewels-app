@@ -529,7 +529,7 @@
       img.src = url;
     });
   }
-  function photoPicker(F, nameHint) {
+  function photoPicker(F, nameHint, folder) {
     const box = el('div', 'fm-photo');
     const lab = el('label', 'ghost fm-pick', '📷 Choose photo'); const inp = el('input', 'fm-file'); inp.type = 'file'; inp.accept = 'image/*'; lab.appendChild(inp);
     const prev = el('div', 'fm-prev'); prev.hidden = true;
@@ -540,7 +540,7 @@
     box.appendChild(lab); box.appendChild(prev);
     F.w.insertBefore(box, F.er);
     const st = { data: null };
-    const label = () => 'Saved to your Drive photos folder as "' + nameHint() + '.jpg" when you press Save. The link is filled in for you.';
+    const label = () => 'Saved to your Drive ' + (folder || 'photos folder') + ' as "' + nameHint() + '.jpg" when you press Save. The link is filled in for you.';
     inp.onchange = () => {
       const f = inp.files && inp.files[0]; inp.value = '';
       if (!f) return;
@@ -911,6 +911,10 @@
   // Used by desktop.js on wide screens. Phones never call these.
   window.NixInv = {
     data: () => DATA,
+    online: () => !!token,
+    // Form pieces shared with expenses.js (same look, same PIN pop-up when a save needs the PIN again)
+    ui: { el: el, openPanel: openPanel, field: field, photoPicker: photoPicker, saveBtn: saveBtn, showRes: showRes,
+          needOnline: needOnline, submit: submit, textarea: textarea, dangerBtn: dangerBtn },
     open: s => { const p = DATA && findPiece(s); if (p) openDetail(p); },
     edit: s => { if (DATA) openPiece({ mode: 'upd', sku: s }); },
     newPiece: () => { if (DATA) openPiece(); },
