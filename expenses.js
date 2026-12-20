@@ -80,14 +80,14 @@
       built = false;
       view.innerHTML = '<div class="ex-wrap" id="exLock"></div>';
       const I = inv();
-      if (I && I.unlockCard) I.unlockCard($('exLock'), 'Expenses', 'Enter your PIN. It unlocks Expenses and Inventory together, and stays unlocked until you press Lock.');
+      if (I && I.unlockCard) I.unlockCard($('exLock'), 'Expenses', 'Enter your PIN. It unlocks Expenses, Transfers and Inventory together, and stays unlocked until you press Lock.');
       return;
     }
     const d = data();
     if (!d.exp || !d.exp.ready) {
       built = false;
       view.innerHTML = '<div class="ex-wrap"><div class="card ex-locked"><h2>Expenses</h2>' +
-        '<p class="note">' + (d.exp && d.exp.error ? esc(d.exp.error) : 'One step left in the tracker: Nix Admin > Set up expenses and monthly statements.') + '</p>' +
+        '<p class="note">' + (d.exp && d.exp.error ? esc(d.exp.error) : 'One step left in the tracker: Nix Admin > Set up expenses, transfers and monthly statements.') + '</p>' +
         '<p class="sub">Then come back here and press Refresh on the Inventory screen.</p></div></div>';
       return;
     }
@@ -118,8 +118,10 @@
           '<p class="sub">Made by itself on the 1st of each month for the month before: saved as a PDF in your Drive (Nix Jewels statements) and emailed to you. Make one now for any month:</p>' +
           '<div class="ex-dates"><select id="exMon"></select><button type="button" class="btn sm" id="exStmt">Make and email</button></div><div id="exStmtRes"></div>' +
         '</div>' +
-      '</div></div></div>';
+      '</div></div>' +
+      '<div class="ex-logbar"><button type="button" class="ghost" id="exLog">🗑 Delete log</button></div></div>';
     $('exAdd').onclick = () => openExp(null);
+    $('exLog').onclick = openLog;
     $('exPre').onclick = e => { const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.p === 'custom' && F.p !== 'custom') { const r = range(); F.from = r[0]; F.to = r[1]; }
       F.p = b.dataset.p; limit = 100; saveF(); paint(); };
@@ -173,6 +175,8 @@
       '<div class="ex-total"><span>Total · ' + rows.length + '</span><b>' + fC(tot) + '</b></div>';
     $('exMore').hidden = rows.length <= limit;
     $('exMore').textContent = 'Show more (' + (rows.length - limit) + ' more)';
+    const nDel = ((d && d.expDel) || []).length;
+    $('exLog').textContent = '🗑 Delete log' + (nDel ? ' (' + nDel + ')' : '');
 
     // By category
     const bc = {};
@@ -236,11 +240,45 @@
       });
     };
     if (e) {
-      const del = U.dangerBtn(body, 'Delete this expense', () => 'Tap again to delete ' + e.id + ' (' + fC(e.amt) + ')', b => {
-        U.submit(b, 'deleteExpense', { 'Expense ID': e.id }, r => { if (!r.ok) { U.showRes(res, r.text, false); return; } toast(r.text); if (!$('ivDet').hidden) history.back(); });
-      });
-      del.hidden = false;
+      // Delete needs a reason; the expense is copied to the delete log (Deleted Expenses tab) before it is removed
+      const del = el('button', 'fm-del', 'Delete this expense'); del.type = 'button'; body.appendChild(del);
+      const box = el('div', 'ex-delbox'); box.hidden = true; body.appendChild(box);
+      const why = U.textarea('Reason for deleting *', 'Required. Saved in the delete log with a copy of the expense.');
+      box.appendChild(why.w);
+      const wErr = el('div', 'fm-err'); box.appendChild(wErr);
+      const row = el('div', 'ex-delrow'); box.appendChild(row);
+      const cancel = el('button', 'ghost', 'Keep it'); cancel.type = 'button'; row.appendChild(cancel);
+      const go = el('button', 'fm-del armed', 'Delete ' + e.id + ' (' + fC(e.amt) + ')'); go.type = 'button'; row.appendChild(go);
+      del.onclick = () => { del.hidden = true; box.hidden = false; setTimeout(() => { try { why.ta.focus(); box.scrollIntoView({ block: 'center' }); } catch (x) {} }, 50); };
+      cancel.onclick = () => { box.hidden = true; del.hidden = false; why.ta.value = ''; wErr.textContent = ''; };
+      why.ta.addEventListener('input', () => { wErr.textContent = ''; });
+      go.onclick = () => {
+        const reason = why.ta.value.trim();
+        if (reason.length < 3) { wErr.textContent = 'Write why you are deleting it. Without a reason it cannot be deleted.'; why.ta.focus(); return; }
+        U.submit(go, 'deleteExpense', { 'Expense ID': e.id, 'Reason': reason }, r => {
+          if (!r.ok) { U.showRes(res, r.text, false); return; }
+          toast('Deleted ' + e.id + '. It is in the delete log.'); if (!$('ivDet').hidden) history.back();
+        });
+      };
     }
+  }
+
+  /* ---------- Delete log (read only) ---------- */
+  function openLog() {
+    const I = inv(); if (!I || !I.ui) return;
+    const U = I.ui, el = U.el, d = data(), rows = (d && d.expDel) || [];
+    const body = U.openPanel('Delete log');
+    body.appendChild(el('p', 'fm-hint', 'Every deleted expense, newest first, with the reason. Kept on the Deleted Expenses tab in the tracker. Deleted expenses are not counted in any totals.'));
+    if (!rows.length) { body.appendChild(el('p', 'iv-note', 'Nothing has been deleted.')); return; }
+    const sum = el('div', 'ex-total'); sum.innerHTML = '<span>' + rows.length + ' deleted</span><b>' + fC(sumC(rows, x => x.amt)) + '</b>'; body.appendChild(sum);
+    rows.forEach(x => {
+      const c = el('div', 'iv-card ex-logc');
+      c.innerHTML = '<div class="ex-logh"><span><b>' + esc(x.desc) + '</b><small>' + esc(x.date) + ' · ' + esc(x.cat) + (x.vendor ? ' · ' + esc(x.vendor) : '') + ' · ' + esc(x.id) + '</small></span><b>' + fC(x.amt) + '</b></div>' +
+        '<div class="ex-why"><small>Deleted ' + esc(x.on) + '</small>' + esc(x.reason) + '</div>' +
+        (x.notes ? '<p class="fm-help">Notes: ' + esc(x.notes) + '</p>' : '') +
+        (x.receipt ? '<a class="iv-link ex-open" href="' + esc(x.receipt) + '" target="_blank" rel="noopener">Open the receipt</a>' : '');
+      body.appendChild(c);
+    });
   }
 
   function toast(m) { const t = $('toast'); if (!t) return; t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 3500); }

@@ -295,6 +295,7 @@
       const c = fields(d, ['diamond role']); if (c) body.appendChild(c);
     });
     const note = get(p, 'Notes'); if (note) { body.appendChild(el('h2', 'iv-h', 'Notes')); body.appendChild(el('p', 'iv-note', note)); }
+    if (window.NixDeposits && DATA.role === 'full') { try { window.NixDeposits.detail(body, p, !!token); } catch (e) {} }   // transfers.js
     if (DATA.role === 'full' && token) {
       const sold = group(p) === 'sold';
       const top = el('div', 'fm-row1');
@@ -322,6 +323,7 @@
     const facts = el('div', 'fm-sku');
     facts.appendChild(el('div', 'fm-help', 'Landed cost: ' + (landed !== null ? 'CAD ' + landed.toFixed(2) : 'not calculated yet') + (asking !== null ? ' · Asking price: CAD ' + asking.toFixed(2) : '')));
     const profit = el('b'); facts.appendChild(profit); body.appendChild(facts);
+    if (window.NixDeposits) { try { window.NixDeposits.saleNote(facts, p); } catch (e) {} }
     const priceF = field({ q: 'Sold Price (CAD)', t: 'num', req: true });
     const dateF = field({ q: 'Sold Date', t: 'text' }); dateF.inp.type = 'date';
     const buyerF = field({ q: 'Buyer / Order ID', t: 'text' });
