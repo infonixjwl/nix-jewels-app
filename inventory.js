@@ -53,7 +53,7 @@
   // Unlock screen: a numpad for a numbers-only code (no phone keyboard), or a text box for a code with letters.
   // After the first unlock the app remembers how many digits the code has (never the code), so it unlocks as soon as the last digit is pressed.
   const PADK = 'nix_inv_pad', LENK = 'nix_inv_len';
-  let padKeys = null;
+  let padKeys = [];   // keyboard handlers of the numpads on screen (Inventory, Expenses, PIN pop-up)
   function showLogin(msg, isErr) {
     $('ivMain').hidden = true;
     const box = $('ivLogin'); box.innerHTML = '';
@@ -117,18 +117,24 @@
     const ok = key(len ? '✓' : 'Unlock', 'go', 'Unlock'); ok.id = 'ivGo'; ok.onclick = submit;
     c.appendChild(grid); paint();
     // Typing numbers on a computer keyboard works too
-    padKeys = e => {
-      if (!dots.isConnected || (NixApp.view !== 'inv' && !dots.closest('.iv-reauth')) || e.ctrlKey || e.metaKey || e.altKey) return;
+    padKeys.push(e => {
+      if (!dots.isConnected || dots.offsetParent === null || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
       if (/^[0-9]$/.test(e.key)) { e.preventDefault(); press(e.key); }
       else if (e.key === 'Backspace') { e.preventDefault(); back(); }
       else if (e.key === 'Enter') { e.preventDefault(); submit(); }
-    };
+    });
+    const h = padKeys[padKeys.length - 1];
+    h.live = () => dots.isConnected; h.shown = () => dots.isConnected && dots.offsetParent !== null;
   }
-  document.addEventListener('keydown', e => { if (padKeys) padKeys(e); });
+  document.addEventListener('keydown', e => {
+    padKeys = padKeys.filter(f => f.live());
+    const top = padKeys.filter(f => f.shown()); if (top.length) top[top.length - 1](e);   // the newest visible numpad gets the keys
+  });
   function clearSession() { token = ''; ls.del(TOKK); }
   function lockInv(msg) { clearSession(); DATA = null; closePanel(); showLogin(msg, false); window.dispatchEvent(new Event('nix:lock')); }
-  function fail(msg) { clearSession(); showLogin(msg, true); }
+  let lastFail = '';
+  function fail(msg) { lastFail = msg || ''; clearSession(); showLogin(msg, true); }
   function store(d) { d.fetched = Date.now(); ls.set(LS_DATA, JSON.stringify(d)); setData(d); }
 
   function login(code) {
@@ -470,7 +476,7 @@
     if (reauthP) return reauthP;
     reauthP = new Promise((resolve, reject) => {
       const ov = el('div', 'iv-reauth'); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
-      const done = ok => { ov.remove(); padKeys = null; reauthP = null; ok ? resolve() : reject(new Error('cancelled')); };
+      const done = ok => { ov.remove(); reauthP = null; ok ? resolve() : reject(new Error('cancelled')); };
       const draw = msg => {
         ov.innerHTML = '';
         const c = el('div', 'card iv-login iv-padmode');
@@ -909,8 +915,31 @@
   $('ivLock').onclick = () => { if (token) call({ action: 'logout', token: token }).catch(() => {}); lockInv(''); };
 
   // Used by desktop.js on wide screens. Phones never call these.
+  // A PIN card for other screens (Expenses): the same PIN unlocks everything, so no switching to Inventory.
+  function unlockCard(box, title, text) {
+    const draw = msg => {
+      box.innerHTML = '';
+      const pad = ls.get(PADK) !== 'text';
+      const c = el('div', 'card iv-login' + (pad ? ' iv-padmode' : ''));
+      c.appendChild(el('h2', '', title));
+      c.appendChild(el('p', 'sub', text));
+      const er = el('div', 'err', msg || ''); er.setAttribute('role', 'alert');
+      const send = code => { lastFail = ''; return login(code).then(() => { if (!token && !DATA) draw(lastFail || 'Wrong code.'); }); };
+      if (pad) buildPad(c, er, !!msg, send);
+      else {
+        const inp = el('input'); inp.type = 'password'; inp.placeholder = 'Access code'; inp.autocomplete = 'off'; c.appendChild(inp); c.appendChild(er);
+        const go = el('button', 'btn', 'Unlock'); go.type = 'button'; c.appendChild(go);
+        const sub = () => { const v = inp.value.trim(); if (v) { go.disabled = true; send(v); } };
+        go.onclick = sub; inp.onkeydown = e => { if (e.key === 'Enter') sub(); };
+      }
+      box.appendChild(c);
+    };
+    draw('');
+  }
+
   window.NixInv = {
     data: () => DATA,
+    unlockCard: unlockCard,
     online: () => !!token,
     // Form pieces shared with expenses.js (same look, same PIN pop-up when a save needs the PIN again)
     ui: { el: el, openPanel: openPanel, field: field, photoPicker: photoPicker, saveBtn: saveBtn, showRes: showRes,

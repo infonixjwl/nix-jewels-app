@@ -78,9 +78,9 @@
   function render() {
     if (!full()) {
       built = false;
-      view.innerHTML = '<div class="ex-wrap"><div class="card ex-locked"><h2>Expenses</h2><p class="sub">Expenses open with your inventory PIN.</p>' +
-        '<button type="button" class="btn" id="exGoInv">Unlock</button></div></div>';
-      $('exGoInv').onclick = () => { const b = document.querySelector('.nv button[data-v="inv"]'); if (b) b.click(); };
+      view.innerHTML = '<div class="ex-wrap" id="exLock"></div>';
+      const I = inv();
+      if (I && I.unlockCard) I.unlockCard($('exLock'), 'Expenses', 'Enter your PIN. It unlocks Expenses and Inventory together, and stays unlocked until you press Lock.');
       return;
     }
     const d = data();
