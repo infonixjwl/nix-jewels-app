@@ -1,8 +1,7 @@
 /* Nix app: Inventory view – dashboard, piece search and details, and the Piece and Diamond forms.
-   Talks to the Apps Script web app (doPost in the AppApi file). A code entry unlocks Inventory for 15 minutes. */
+   Talks to the Apps Script web app (doPost in the AppApi file). A PIN unlocks Inventory and it stays unlocked on this device until you press Lock. */
 (function () {
   const LIVE_URL = 'https://script.google.com/macros/s/AKfycby4IDr0w-aAu54uZzLpOZu2XEE0y2k7pR-zzFK9obZwg9Os_Z6qi-aMZJm5aRIcCMhQBQ/exec';
-  const SESSION_MS = 15 * 60 * 1000;
   const COST_HELP = 'Enter 0 if there is no cost. Leave blank if not known yet.';
 
   const $ = id => document.getElementById(id);
@@ -11,6 +10,7 @@
                        del: k => { try { s.removeItem(k); } catch (e) {} } });
   const ls = wrap(localStorage), ss = wrap(sessionStorage);
   ls.del('nixKey'); ss.del('nix_inv_key');   // older versions kept the access code; remove it
+  ss.del('nix_inv_tok'); ss.del('nix_inv_end'); ss.del('nix_inv_tok_test'); ss.del('nix_inv_end_test');   // 15-minute sessions (before Dec 2026)
 
   /* ----- test mode: open the app once with ?api=<test web app link>; ?api=live switches back ----- */
   let API_URL = LIVE_URL, TEST = false, BAD_TEST = false;
@@ -27,10 +27,10 @@
     if (t) { API_URL = t; TEST = true; }
   } catch (e) {}
   const sfx = TEST ? '_test' : '';
-  const TOKK = 'nix_inv_tok' + sfx, ENDK = 'nix_inv_end' + sfx, LS_DATA = 'nixData' + sfx, LS_CHK = 'nixChk' + sfx;
+  const TOKK = 'nix_inv_token' + sfx, LS_DATA = 'nixData' + sfx, LS_CHK = 'nixChk' + sfx;
 
   const root = $('viewInv');
-  let DATA = null, token = '', endT = 0, expiry = null;
+  let DATA = null, token = '';
   const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
   const get = (o, name) => { const k = Object.keys(o || {}).find(x => x.toLowerCase() === name.toLowerCase()); return k ? o[k] : ''; };
   const sha = s => crypto.subtle.digest('SHA-256', new TextEncoder().encode('nixInv1|' + s))
@@ -50,36 +50,97 @@
   if (TEST) $('ivLive').onclick = () => { ls.del('nixApiTest'); location.reload(); };
 
   /* ================= LOGIN AND SESSION ================= */
+  // Unlock screen: a numpad for a numbers-only code (no phone keyboard), or a text box for a code with letters.
+  // After the first unlock the app remembers how many digits the code has (never the code), so it unlocks as soon as the last digit is pressed.
+  const PADK = 'nix_inv_pad', LENK = 'nix_inv_len';
+  let padKeys = null;
   function showLogin(msg, isErr) {
     $('ivMain').hidden = true;
     const box = $('ivLogin'); box.innerHTML = '';
-    const c = el('div', 'card iv-login');
+    const pad = ls.get(PADK) !== 'text';
+    const c = el('div', 'card iv-login' + (pad ? ' iv-padmode' : ''));
     c.appendChild(el('h2', '', 'Inventory'));
-    c.appendChild(el('p', 'sub', 'Enter your inventory access code. It stays unlocked for 15 minutes.'));
+    c.appendChild(el('p', 'sub', pad ? 'Enter your inventory PIN. It stays unlocked on this device until you press Lock.' : 'Enter your inventory access code. It stays unlocked on this device until you press Lock.'));
     c.appendChild(el('p', 'iv-conn' + (TEST ? ' test' : ''), TEST ? 'Connected to: TEST COPY' : 'Connected to: live master tracker'));
     if (msg && !isErr) c.appendChild(el('p', 'sub', msg));
-    const inp = el('input'); inp.type = 'password'; inp.id = 'ivCode'; inp.placeholder = 'Access code'; inp.autocomplete = 'off'; c.appendChild(inp);
-    const er = el('div', 'err', isErr ? msg : ''); er.id = 'ivErr'; c.appendChild(er);
-    const go = el('button', 'btn', 'Unlock'); go.type = 'button'; go.id = 'ivGo'; c.appendChild(go);
-    const submit = () => { const v = inp.value.trim(); if (v) login(v); };
-    go.onclick = submit; inp.onkeydown = e => { if (e.key === 'Enter') submit(); };
+    const er = el('div', 'err', isErr ? msg : ''); er.id = 'ivErr'; er.setAttribute('role', 'alert');
+    if (pad) buildPad(c, er, isErr); else {
+      const inp = el('input'); inp.type = 'password'; inp.id = 'ivCode'; inp.placeholder = 'Access code'; inp.autocomplete = 'off'; c.appendChild(inp);
+      c.appendChild(er);
+      const go = el('button', 'btn', 'Unlock'); go.type = 'button'; go.id = 'ivGo'; c.appendChild(go);
+      const submit = () => { const v = inp.value.trim(); if (v) login(v); };
+      go.onclick = submit; inp.onkeydown = e => { if (e.key === 'Enter') submit(); };
+    }
+    const sw = el('button', 'iv-link iv-swap', pad ? 'Code has letters? Type it instead' : 'Use the numpad');
+    sw.type = 'button'; sw.onclick = () => { ls.set(PADK, pad ? 'text' : 'pad'); showLogin(); if (pad) setTimeout(() => { const i = $('ivCode'); if (i) i.focus(); }, 50); };
+    c.appendChild(sw);
     box.appendChild(c);
   }
-  function clearSession() { token = ''; endT = 0; ss.del(TOKK); ss.del(ENDK); if (expiry) { clearInterval(expiry); expiry = null; } }
+  function buildPad(c, er, isErr, send) {
+    send = send || login;
+    const len = parseInt(ls.get(LENK) || '0', 10) || 0, chk = ls.get(LS_CHK);
+    let pin = '', busy = false, idle = null;
+    const dots = el('div', 'iv-dots' + (isErr ? ' shake' : '')); dots.setAttribute('aria-live', 'polite');
+    const paint = () => {
+      const n = Math.max(len || 4, pin.length);
+      dots.innerHTML = ''; for (let i = 0; i < n; i++) dots.appendChild(el('i', i < pin.length ? 'on' : ''));
+      dots.setAttribute('aria-label', pin.length + ' digit' + (pin.length === 1 ? '' : 's') + ' entered');
+      ok.disabled = busy || !pin.length; del.disabled = busy || !pin.length;
+    };
+    c.appendChild(dots); c.appendChild(er);
+    const grid = el('div', 'iv-pad');
+    const key = (t, cls, lbl) => { const b = el('button', 'iv-key' + (cls ? ' ' + cls : ''), t); b.type = 'button'; if (lbl) b.setAttribute('aria-label', lbl); grid.appendChild(b); return b; };
+    const press = d => {
+      if (busy || pin.length >= 12) return;
+      pin += d; er.textContent = ''; dots.classList.remove('shake');
+      try { navigator.vibrate && navigator.vibrate(8); } catch (x) {}
+      paint(); clearTimeout(idle);
+      // Opens by itself, no Unlock press needed:
+      // 1. this device has unlocked before: the PIN is checked on the phone after every digit and opens the moment it matches
+      // 2. the PIN's length is known: it is sent when the last digit is tapped (catches a PIN changed on another device)
+      // 3. first time on this device: it is sent 1 second after the last tap
+      const now = pin;
+      if (chk && now.length >= 4) sha(now).then(h => { if (h === chk && pin === now) submit(); });
+      if (len && now.length === len) { if (!chk) submit(); else idle = setTimeout(submit, 350); }
+      else if (!len && now.length >= 4) idle = setTimeout(submit, 1000);
+    };
+    const back = () => { if (busy || !pin.length) return; clearTimeout(idle); pin = pin.slice(0, -1); paint(); };
+    const submit = () => {
+      clearTimeout(idle);
+      if (busy || !pin.length) return;
+      busy = true; dots.classList.add('wait'); paint();
+      send(pin);   // on a wrong code the screen is redrawn with the message
+    };
+    ['1','2','3','4','5','6','7','8','9'].forEach(d => { key(d).onclick = () => press(d); });
+    const del = key('⌫', 'fn', 'Delete'); del.onclick = back;
+    key('0').onclick = () => press('0');
+    const ok = key(len ? '✓' : 'Unlock', 'go', 'Unlock'); ok.id = 'ivGo'; ok.onclick = submit;
+    c.appendChild(grid); paint();
+    // Typing numbers on a computer keyboard works too
+    padKeys = e => {
+      if (!dots.isConnected || (NixApp.view !== 'inv' && !dots.closest('.iv-reauth')) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      if (/^[0-9]$/.test(e.key)) { e.preventDefault(); press(e.key); }
+      else if (e.key === 'Backspace') { e.preventDefault(); back(); }
+      else if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    };
+  }
+  document.addEventListener('keydown', e => { if (padKeys) padKeys(e); });
+  function clearSession() { token = ''; ls.del(TOKK); }
   function lockInv(msg) { clearSession(); DATA = null; closePanel(); showLogin(msg, false); window.dispatchEvent(new Event('nix:lock')); }
   function fail(msg) { clearSession(); showLogin(msg, true); }
-  function startExpiry() {
-    if (expiry) clearInterval(expiry);
-    expiry = setInterval(() => { if (endT && Date.now() > endT) lockInv('Inventory session ended. Enter the code again.'); }, 5000);
-  }
   function store(d) { d.fetched = Date.now(); ls.set(LS_DATA, JSON.stringify(d)); setData(d); }
 
   function login(code) {
-    const go = $('ivGo'); if (go) { go.disabled = true; go.textContent = 'Checking…'; }
+    const go = $('ivGo'); if (go) { go.disabled = true; if (!go.classList.contains('go')) go.textContent = 'Checking…'; }
     return call({ action: 'login', code: code }).then(j => {
-      if (!j.ok) { if (/^Wrong/.test(j.error)) { ls.del(LS_DATA); ls.del(LS_CHK); } return fail(j.error); }
-      token = j.token; endT = Date.now() + Math.min(SESSION_MS, (j.expiresIn || 900) * 1000);
-      ss.set(TOKK, token); ss.set(ENDK, String(endT)); startExpiry();
+      if (!j.ok) {
+        // A typo keeps what this device knows. If the PIN this device knew is now refused, it was changed: forget it and the offline copy.
+        if (/^Wrong/.test(j.error)) sha(code).then(h => { if (h === ls.get(LS_CHK)) { ls.del(LS_DATA); ls.del(LS_CHK); ls.del(LENK); } });
+        return fail(j.error);
+      }
+      token = j.token; ls.set(TOKK, token);
+      if (/^[0-9]{4,12}$/.test(code)) ls.set(LENK, String(code.length)); else ls.del(LENK);
       return sha(code).then(h => { ls.set(LS_CHK, h); store(j.data); });
     }, () => offline(code));
   }
@@ -89,7 +150,7 @@
     if (!c || !h) return fail('Could not reach the server. Check your internet.');
     return sha(code).then(x => {
       if (x !== h) return fail('Could not reach the server, and that code does not match the saved copy.');
-      try { clearSession(); endT = Date.now() + SESSION_MS; startExpiry(); setData(JSON.parse(c)); $('ivInfo').textContent += ' (offline copy)'; }
+      try { clearSession(); setData(JSON.parse(c)); $('ivInfo').textContent += ' (offline copy)'; }
       catch (e) { fail('Could not load. Check your internet.'); }
     });
   }
@@ -97,7 +158,7 @@
     if (!token) return lockInv('Enter the code again to reconnect.');
     $('ivInfo').textContent = 'Updating…';
     return call({ action: 'data', token: token }).then(j => {
-      if (!j.ok) { if (/session/i.test(j.error)) return lockInv('Inventory session ended. Enter the code again.'); $('ivInfo').textContent = j.error; return; }
+      if (!j.ok) { if (/session/i.test(j.error)) return lockInv('Please enter your PIN again.'); $('ivInfo').textContent = j.error; return; }
       store(j.data);
     }, () => { if (DATA) $('ivInfo').textContent = 'Could not reach the server. Showing the last copy (' + stamp() + ').'; });
   }
@@ -402,11 +463,48 @@
     body.appendChild(bar);
     return btn;
   }
+  // The server no longer accepts the login: ask for the PIN on top of whatever is open (the form stays as it is),
+  // then the caller re-sends the same save. Cancel leaves the form open with nothing saved.
+  let reauthP = null;
+  function reauth() {
+    if (reauthP) return reauthP;
+    reauthP = new Promise((resolve, reject) => {
+      const ov = el('div', 'iv-reauth'); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+      const done = ok => { ov.remove(); padKeys = null; reauthP = null; ok ? resolve() : reject(new Error('cancelled')); };
+      const draw = msg => {
+        ov.innerHTML = '';
+        const c = el('div', 'card iv-login iv-padmode');
+        c.appendChild(el('h2', '', 'Enter your PIN'));
+        c.appendChild(el('p', 'sub', 'The server asked for your PIN again. Your form is kept, and the save goes through once the PIN is accepted.'));
+        const er = el('div', 'err', msg || ''); er.setAttribute('role', 'alert');
+        if (ls.get(PADK) === 'text') {
+          const inp = el('input'); inp.type = 'password'; inp.placeholder = 'Access code'; inp.autocomplete = 'off'; c.appendChild(inp); c.appendChild(er);
+          const go = el('button', 'btn', 'Unlock and save'); go.type = 'button'; c.appendChild(go);
+          const sub = () => { const v = inp.value.trim(); if (v) { go.disabled = true; send(v); } };
+          go.onclick = sub; inp.onkeydown = e => { if (e.key === 'Enter') sub(); }; setTimeout(() => inp.focus(), 50);
+        } else buildPad(c, er, !!msg, send);
+        const x = el('button', 'iv-link iv-swap', 'Cancel (nothing is saved)'); x.type = 'button'; x.onclick = () => done(false); c.appendChild(x);
+        ov.appendChild(c);
+      };
+      const send = code => call({ action: 'login', code: code }).then(j => {
+        if (!j.ok) return draw(j.error || 'Wrong code.');
+        token = j.token; ls.set(TOKK, token);
+        if (/^[0-9]{4,12}$/.test(code)) ls.set(LENK, String(code.length));
+        sha(code).then(h => ls.set(LS_CHK, h)).catch(() => {});
+        done(true);   // resume the save first; refreshing the screen must never block it
+        if (j.data) { try { store(j.data); } catch (x) {} }
+      }, () => draw('Could not reach the server. Check your internet and try again.'));
+      draw(''); document.body.appendChild(ov);
+    });
+    return reauthP;
+  }
+
   function submit(btn, action, payload, onDone) {
     btn.disabled = true; const label = btn.textContent; btn.textContent = payload && payload.photo ? 'Saving and uploading photo…' : 'Saving…';
     call({ action: action, token: token, fields: payload }).then(j => {
       btn.disabled = false; btn.textContent = label;
-      if (!j.ok && /session/i.test(j.error || '')) return lockInv('Inventory session ended. Enter the code again. Nothing was saved.');
+      if (!j.ok && /session/i.test(j.error || '')) return reauth().then(() => submit(btn, action, payload, onDone),
+        () => onDone({ ok: false, text: 'Not saved yet. Your entries are still here; press Save again when ready.' }));
       if (j.data) store(j.data);
       onDone({ ok: !!j.ok, text: j.ok ? j.result : 'Not saved: ' + (j.error || j.result) });
     }, () => {
@@ -807,7 +905,8 @@
   $('ivQ').addEventListener('input', () => { DATA && DATA.pieces && render(); });
   $('ivSt').addEventListener('change', () => { DATA && DATA.pieces && render(); });
   $('ivRef').onclick = () => refresh();
-  $('ivLock').onclick = () => lockInv('');
+  // Lock also signs this device out on the server, so its saved pass can never be used again.
+  $('ivLock').onclick = () => { if (token) call({ action: 'logout', token: token }).catch(() => {}); lockInv(''); };
 
   // Used by desktop.js on wide screens. Phones never call these.
   window.NixInv = {
@@ -820,7 +919,8 @@
     api: (action, fields) => {
       if (!token) return Promise.reject(new Error('Inventory is locked or offline. Unlock it with your code (internet on), then try again.'));
       return call({ action: action, token: token, fields: fields }).then(j => {
-        if (!j.ok && /session/i.test(j.error || '')) { lockInv('Inventory session ended. Enter the code again. Nothing was saved.'); throw new Error('Your session ended. Unlock Inventory again; nothing was saved.'); }
+        if (!j.ok && /session/i.test(j.error || '')) return reauth().then(() => window.NixInv.api(action, fields),
+          () => { throw new Error('Not saved yet. Your estimate is still here; save again when ready.'); });
         if (j.data) store(j.data);
         return j;
       });
@@ -828,9 +928,9 @@
   };
 
   NixApp.on('unlock', () => {
-    const t = ss.get(TOKK), e = parseInt(ss.get(ENDK) || '0', 10);
-    if (t && e > Date.now()) {
-      token = t; endT = e; startExpiry();
+    const t = ls.get(TOKK);
+    if (t) {
+      token = t;
       try { const c = ls.get(LS_DATA); if (c) setData(JSON.parse(c)); } catch (x) {}
       refresh();
     } else showLogin();
@@ -838,7 +938,6 @@
   NixApp.on('lock', () => lockInv(''));
   NixApp.on('view', v => {
     if (v !== 'inv') return;
-    if (endT && Date.now() > endT) lockInv('Inventory session ended. Enter the code again.');
     const c = $('ivCode'); if (c) setTimeout(() => c.focus(), 50);
   });
 })();
